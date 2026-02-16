@@ -1,11 +1,11 @@
 @echo off
-echo ビルドを開始します...
+echo Building PhotoImporter...
 call venv\Scripts\activate
 pyinstaller --onefile --windowed --name "PhotoImporter" gui.py
 echo.
 if exist dist\PhotoImporter.exe (
-    echo ビルド成功: dist\PhotoImporter.exe
+    echo Build OK: dist\PhotoImporter.exe
 ) else (
-    echo ビルド失敗
+    echo Build FAILED
 )
 pause
