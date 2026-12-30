@@ -24,9 +24,11 @@ def _get_app_dir() -> Path:
     return Path(__file__).resolve().parent
 
 
+# 設定や処理済みログを保存するアプリケーションフォルダ
+APP_DIR = _get_app_dir()
+
 # 処理済みファイルのログをアプリケーションフォルダに保存
-_APP_DIR = _get_app_dir()
-PROCESSED_LOG_FILE = _APP_DIR / "processed_files.json"
+PROCESSED_LOG_FILE = APP_DIR / "processed_files.json"
 
 # 中身を比較するときに一度に読み込むサイズ
 _COMPARE_CHUNK_SIZE = 1024 * 1024

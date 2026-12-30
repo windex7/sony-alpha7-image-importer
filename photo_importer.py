@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Callable
 
 from file_manager import (
+    APP_DIR,
     ImportResult,
     ImportSummary,
     _make_file_key,
@@ -20,7 +21,8 @@ from file_manager import (
 
 logger = logging.getLogger(__name__)
 
-CONFIG_FILE = "config.json"
+# 設定ファイルをアプリケーションフォルダに保存（起動時のカレントフォルダに依存させない）
+CONFIG_FILE = APP_DIR / "config.json"
 
 
 @dataclass
@@ -29,14 +31,14 @@ class AppConfig:
     source_dir: str = ""
     dest_dir: str = ""
 
-    def save(self, config_path: str | None = None) -> None:
+    def save(self, config_path: str | Path | None = None) -> None:
         path = config_path or CONFIG_FILE
         data = {"source_dir": self.source_dir, "dest_dir": self.dest_dir}
         with open(path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
 
     @classmethod
-    def load(cls, config_path: str | None = None) -> "AppConfig":
+    def load(cls, config_path: str | Path | None = None) -> "AppConfig":
         path = config_path or CONFIG_FILE
         try:
             with open(path, "r", encoding="utf-8") as f:
