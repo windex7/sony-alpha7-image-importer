@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import shutil
+import sys
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -12,8 +13,19 @@ from exif_reader import format_date_folder, get_capture_date, is_supported_file
 
 logger = logging.getLogger(__name__)
 
+def _get_app_dir() -> Path:
+    """アプリケーションフォルダを返す。
+
+    exe化（PyInstaller）されている場合、__file__ は終了時に削除される
+    一時展開フォルダを指すため、exe のあるフォルダを使う。
+    """
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
 # 処理済みファイルのログをアプリケーションフォルダに保存
-_APP_DIR = Path(__file__).resolve().parent
+_APP_DIR = _get_app_dir()
 PROCESSED_LOG_FILE = _APP_DIR / "processed_files.json"
 
 # 中身を比較するときに一度に読み込むサイズ
