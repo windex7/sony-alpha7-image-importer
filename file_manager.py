@@ -16,6 +16,9 @@ logger = logging.getLogger(__name__)
 _APP_DIR = Path(__file__).resolve().parent
 PROCESSED_LOG_FILE = _APP_DIR / "processed_files.json"
 
+# 中身を比較するときに一度に読み込むサイズ
+_COMPARE_CHUNK_SIZE = 1024 * 1024
+
 
 @dataclass
 class ImportResult:
@@ -25,6 +28,10 @@ class ImportResult:
     success: bool
     deleted_from_source: bool = False
     error: str = ""
+    # 保存先に同じ内容のファイルが既にあったため、コピーしなかった
+    skipped: bool = False
+    # 保存先に同名で内容の異なるファイルがあったため、連番付きの別名で保存した
+    renamed: bool = False
 
 
 @dataclass
@@ -33,6 +40,7 @@ class ImportSummary:
     total_files: int = 0
     imported: int = 0
     skipped: int = 0
+    renamed: int = 0
     errors: int = 0
     results: list[ImportResult] = field(default_factory=list)
 
@@ -71,6 +79,10 @@ def copy_file_to_dest(
     1ファイルをコピーし、成功したらソースから削除する。
     YYYY-MM-DD形式のサブフォルダに配置する。
 
+    保存先に同名ファイルがある場合は中身を比較する。
+    同じ内容ならコピーせずスキップし（ソースは削除しない）、
+    異なる内容なら連番付きの別名で保存する。
+
     Args:
         source_file: コピー元のファイルパス
         dest_base_dir: コピー先のベースディレクトリ
@@ -87,8 +99,19 @@ def copy_file_to_dest(
         dest_folder = Path(dest_base_dir) / folder_name
         dest_folder.mkdir(parents=True, exist_ok=True)
 
-        # 同名ファイル対策：連番付与
-        dest_file = _get_unique_dest_path(dest_folder, Path(source_file).name)
+        # 同名ファイル対策：同じ内容ならスキップ、異なる内容なら連番付与
+        filename = Path(source_file).name
+        dest_file, already_exists = _resolve_dest_path(
+            source_file, dest_folder, filename
+        )
+        if already_exists:
+            return ImportResult(
+                source_path=source_file,
+                dest_path=str(dest_file),
+                success=True,
+                skipped=True,
+            )
+        renamed = dest_file.name != filename
 
         # ファイルコピー
         shutil.copy2(source_file, dest_file)
@@ -119,6 +142,7 @@ def copy_file_to_dest(
             dest_path=str(dest_file),
             success=True,
             deleted_from_source=deleted,
+            renamed=renamed,
         )
 
     except Exception as e:
@@ -131,22 +155,47 @@ def copy_file_to_dest(
         )
 
 
-def _get_unique_dest_path(dest_folder: Path, filename: str) -> Path:
-    """同名ファイルが存在する場合、連番を付与してユニークなパスを返す"""
-    dest_path = dest_folder / filename
-    if not dest_path.exists():
-        return dest_path
+def _resolve_dest_path(
+    source_file: str, dest_folder: Path, filename: str
+) -> tuple[Path, bool]:
+    """保存先のパスを決める。
 
+    同名ファイル（および過去に連番付きで保存したファイル）と中身を比較し、
+    同じ内容のものがあればそのパスと True を返す（コピー不要）。
+    なければ、空いている最初の名前（元の名前 → _1 → _2 …）と False を返す。
+    """
     stem = Path(filename).stem
     suffix = Path(filename).suffix
-    counter = 1
+    dest_path = dest_folder / filename
+    counter = 0
 
-    while True:
-        new_name = f"{stem}_{counter}{suffix}"
-        dest_path = dest_folder / new_name
-        if not dest_path.exists():
-            return dest_path
+    while dest_path.exists():
+        if _files_identical(source_file, dest_path):
+            return dest_path, True
         counter += 1
+        dest_path = dest_folder / f"{stem}_{counter}{suffix}"
+
+    return dest_path, False
+
+
+def _files_identical(file_a: str | Path, file_b: str | Path) -> bool:
+    """2つのファイルの中身が完全に一致するかを判定する。
+
+    サイズが違えば読まずに不一致とし、同じならバイト単位で比較する。
+    """
+    if not os.path.isfile(file_a) or not os.path.isfile(file_b):
+        return False
+    if os.path.getsize(file_a) != os.path.getsize(file_b):
+        return False
+
+    with open(file_a, "rb") as fa, open(file_b, "rb") as fb:
+        while True:
+            chunk_a = fa.read(_COMPARE_CHUNK_SIZE)
+            chunk_b = fb.read(_COMPARE_CHUNK_SIZE)
+            if chunk_a != chunk_b:
+                return False
+            if not chunk_a:
+                return True
 
 
 def _make_file_key(file_path: str) -> str:

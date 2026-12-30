@@ -209,6 +209,9 @@ class PhotoImporterApp:
             f"エラー: {summary.errors}"
         )
 
+        if summary.renamed > 0:
+            msg += f"\n\n別名で保存: {summary.renamed}（同名で内容の異なるファイルあり）"
+
         if summary.imported > 0:
             msg += (
                 "\n\n【重要】カメラの「管理ファイルの修復」を実行してください。\n"
@@ -216,7 +219,10 @@ class PhotoImporterApp:
             )
 
         self._log("=" * 40)
-        self._log(f"完了 - 成功: {summary.imported}, スキップ: {summary.skipped}, エラー: {summary.errors}")
+        self._log(
+            f"完了 - 成功: {summary.imported}（うち別名保存: {summary.renamed}）, "
+            f"スキップ: {summary.skipped}, エラー: {summary.errors}"
+        )
 
         if summary.errors > 0:
             self._log("エラーがあったファイル:")

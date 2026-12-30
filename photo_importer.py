@@ -193,7 +193,26 @@ class PhotoImporter:
                 result = copy_file_to_dest(file_path, dest_dir)
 
                 if result.success:
-                    summary.imported += 1
+                    if result.skipped:
+                        # 保存先に同じ内容のファイルがあった（ソースは残す）
+                        summary.skipped += 1
+                        if on_progress:
+                            on_progress(
+                                i + 1,
+                                summary.total_files,
+                                f"スキップ（保存先に同じ内容のファイルあり）: {filename}",
+                            )
+                    else:
+                        summary.imported += 1
+                        if result.renamed:
+                            summary.renamed += 1
+                            if on_progress:
+                                on_progress(
+                                    i + 1,
+                                    summary.total_files,
+                                    "別名で保存（同名で内容の異なるファイルあり）: "
+                                    f"{filename} → {Path(result.dest_path).name}",
+                                )
                     processed.add(file_key)
                     # 1ファイルごとにログを保存（中断対策）
                     save_processed_log(processed)
