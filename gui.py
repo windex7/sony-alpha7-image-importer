@@ -2,10 +2,15 @@
 
 import logging
 import sys
+import threading
 import tkinter as tk
+import webbrowser
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+import updater
 from photo_importer import AppConfig, ImportSummary, PhotoImporter, detect_camera_drives
+from version import __version__
 
 logging.basicConfig(
     level=logging.INFO,
@@ -21,13 +26,21 @@ class PhotoImporterApp:
     def __init__(self) -> None:
         self.importer = PhotoImporter()
         self.root = tk.Tk()
-        self.root.title("写真取り込みツール")
+        self.root.title(f"写真取り込みツール v{__version__}")
         self.root.geometry("600x500")
         self.root.minsize(500, 400)
         self.root.resizable(True, True)
 
+        self._available_update: updater.ReleaseInfo | None = None
+        self._is_updating = False
+
         self._build_ui()
         self._load_config()
+
+        # 更新の確認は exe 実行時だけ行う（メインループ開始後に始める）
+        if updater.is_frozen():
+            updater.cleanup_leftovers(Path(sys.executable))
+            self.root.after(500, self._check_update_async)
 
     def _build_ui(self) -> None:
         """UIコンポーネントを構築する"""
@@ -83,6 +96,9 @@ class PhotoImporterApp:
             btn_frame, text="中断", command=self._cancel_import, state=tk.DISABLED
         )
         self.cancel_btn.pack(side=tk.LEFT)
+
+        # 新しいバージョンが見つかったときだけ表示する
+        self.update_btn = ttk.Button(btn_frame, command=self._start_update)
 
         # --- プログレスバー ---
         self.progress_var = tk.DoubleVar()
@@ -163,6 +179,7 @@ class PhotoImporterApp:
         # UI状態を更新
         self.start_btn.configure(state=tk.DISABLED)
         self.cancel_btn.configure(state=tk.NORMAL)
+        self.update_btn.configure(state=tk.DISABLED)
         self.progress_var.set(0)
         self._clear_log()
         self._log("取り込みを開始します...")
@@ -199,6 +216,7 @@ class PhotoImporterApp:
         """メインスレッドで完了を表示する"""
         self.start_btn.configure(state=tk.NORMAL)
         self.cancel_btn.configure(state=tk.DISABLED)
+        self.update_btn.configure(state=tk.NORMAL)
         self.progress_var.set(100)
 
         msg = (
@@ -241,9 +259,115 @@ class PhotoImporterApp:
         """メインスレッドでエラーを表示する"""
         self.start_btn.configure(state=tk.NORMAL)
         self.cancel_btn.configure(state=tk.DISABLED)
+        self.update_btn.configure(state=tk.NORMAL)
         self._log(f"エラー: {error_msg}")
         self.status_var.set("エラーが発生しました")
         messagebox.showerror("エラー", error_msg)
+
+    # --- アップデート ---
+
+    def _check_update_async(self) -> None:
+        """別スレッドで新しいバージョンがあるか確認する（失敗しても何も表示しない）"""
+
+        def worker() -> None:
+            release = updater.check_for_update(__version__)
+            if release is not None:
+                self.root.after(0, self._show_update_available, release)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _show_update_available(self, release: updater.ReleaseInfo) -> None:
+        """メインスレッドで更新ボタンを表示する"""
+        self._available_update = release
+        self.update_btn.configure(text=f"v{release.version} に更新")
+        self.update_btn.pack(side=tk.RIGHT)
+        self._log(f"新しいバージョン v{release.version} があります（現在 v{__version__}）")
+
+    def _start_update(self) -> None:
+        """確認のうえ、新しいバージョンのダウンロードと入れ替えを開始する"""
+        release = self._available_update
+        if release is None or self._is_updating or self.importer.is_running:
+            return
+
+        notes = release.notes
+        if len(notes) > 600:
+            notes = notes[:600] + "…"
+        confirm = messagebox.askyesno(
+            "アップデート",
+            f"新しいバージョン v{release.version} があります（現在 v{__version__}）。\n\n"
+            + (f"{notes}\n\n" if notes else "")
+            + "更新しますか？\n※更新後、アプリを終了します。",
+        )
+        if not confirm:
+            return
+
+        self._is_updating = True
+        self.start_btn.configure(state=tk.DISABLED)
+        self.update_btn.configure(state=tk.DISABLED)
+        self.progress_var.set(0)
+        self.status_var.set("更新をダウンロード中...")
+        self._log(f"v{release.version} をダウンロードします...")
+
+        target_exe = Path(sys.executable)
+
+        def on_progress(received: int, total: int) -> None:
+            self.root.after(0, self._update_download_progress, received, total)
+
+        def worker() -> None:
+            try:
+                new_file = updater.download_update(release, target_exe, on_progress)
+                updater.apply_update(new_file, target_exe)
+            except updater.UpdateError as e:
+                self.root.after(0, self._show_update_failed, release, str(e))
+            except Exception as e:
+                logger.error(f"更新中の予期しないエラー: {e}")
+                self.root.after(0, self._show_update_failed, release, str(e))
+            else:
+                self.root.after(0, self._show_update_done, release)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _update_download_progress(self, received: int, total: int) -> None:
+        """メインスレッドでダウンロードの進捗を更新する"""
+        percent = min(received / total * 100, 100) if total > 0 else 0
+        self.progress_var.set(percent)
+        self.status_var.set(f"更新をダウンロード中... {percent:.0f}%")
+
+    def _show_update_done(self, release: updater.ReleaseInfo) -> None:
+        """メインスレッドで更新完了を知らせ、アプリを終了する。
+
+        exe を入れ替えた後は、まだ読み込んでいないモジュールを読めなくなるため、
+        そのまま使い続けずに終了する。
+        """
+        self.progress_var.set(100)
+        self.status_var.set("更新完了")
+        self._log(f"v{release.version} に更新しました。")
+        messagebox.showinfo(
+            "アップデート",
+            f"v{release.version} に更新しました。\n"
+            "アプリを終了します。もう一度起動してください。",
+        )
+        self.root.destroy()
+
+    def _show_update_failed(self, release: updater.ReleaseInfo, error_msg: str) -> None:
+        """メインスレッドで更新の失敗を表示する（今のバージョンのまま使い続けられる）"""
+        self._is_updating = False
+        self.start_btn.configure(state=tk.NORMAL)
+        self.update_btn.configure(state=tk.NORMAL)
+        self.progress_var.set(0)
+        self.status_var.set("更新に失敗しました")
+        self._log(f"更新エラー: {error_msg}")
+
+        message = f"更新に失敗しました。\n{error_msg}"
+        if release.page_url.startswith("https://"):
+            if messagebox.askyesno(
+                "アップデート",
+                message + "\n\nリリースページを開いて手動でダウンロードしますか？",
+                icon=messagebox.ERROR,
+            ):
+                webbrowser.open(release.page_url)
+        else:
+            messagebox.showerror("アップデート", message)
 
     def _log(self, message: str) -> None:
         """ログ表示エリアにメッセージを追加する"""
