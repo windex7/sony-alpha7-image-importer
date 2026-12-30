@@ -1,0 +1,53 @@
+# v で始まるタグ（例: v1.2.3）がプッシュされたら exe をビルドし、
+# GitHub のリリースを作成して添付する。アプリの更新機能はこのリリースを参照する。
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.15"
+
+      - name: Check that the tag matches version.py
+        shell: pwsh
+        run: |
+          $version = python -c "from version import __version__; print(__version__)"
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match version.py (v$version)"
+          }
+
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Build exe
+        run: pyinstaller --onefile --windowed --name PhotoImporter gui.py
+
+      - name: Write SHA-256
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash dist/PhotoImporter.exe -Algorithm SHA256).Hash.ToLower()
+          Set-Content -Path dist/PhotoImporter.exe.sha256 -Value "$hash  PhotoImporter.exe" -Encoding ascii
+
+      - name: Create release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create $env:GITHUB_REF_NAME
+          dist/PhotoImporter.exe dist/PhotoImporter.exe.sha256
+          --title $env:GITHUB_REF_NAME --generate-notes --verify-tag
