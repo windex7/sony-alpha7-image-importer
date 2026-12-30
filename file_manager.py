@@ -152,9 +152,20 @@ def _get_unique_dest_path(dest_folder: Path, filename: str) -> Path:
 def _make_file_key(file_path: str) -> str:
     """ファイルパス+サイズ+更新日時からユニークキーを生成する。
     同じパスでも中身が異なるファイル（カメラがファイル名を再利用した場合）を区別する。
+    ドライブレターを除いたパスを使用する（接続のたびにドライブレターが変わる可能性があるため）。
     """
     stat = os.stat(file_path)
-    return f"{file_path}|{stat.st_size}|{stat.st_mtime}"
+    _, path_without_drive = os.path.splitdrive(file_path)
+    return f"{path_without_drive}|{stat.st_size}|{stat.st_mtime}"
+
+
+def _normalize_key(key: str) -> str:
+    """旧フォーマットのキー（ドライブレター付き）を新フォーマットに正規化する"""
+    path_part, sep, rest = key.partition("|")
+    if not sep:
+        return key
+    _, path_without_drive = os.path.splitdrive(path_part)
+    return f"{path_without_drive}|{rest}"
 
 
 def load_processed_log() -> set[str]:
@@ -164,7 +175,7 @@ def load_processed_log() -> set[str]:
     try:
         with open(PROCESSED_LOG_FILE, "r", encoding="utf-8") as f:
             data = json.load(f)
-            return set(data.get("processed_files", []))
+            return {_normalize_key(k) for k in data.get("processed_files", [])}
     except (json.JSONDecodeError, OSError):
         return set()
 
